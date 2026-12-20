@@ -1,5 +1,11 @@
 # Builds, tests and publishes a release when a tag v* is pushed.
 # The same steps run locally with: build.cmd setup  (and tests\test.cmd)
+#
+# Code signing (SignPath Foundation, see README "Code signing policy"): runs only when the secret
+# SIGNPATH_API_TOKEN and the variables SIGNPATH_ORGANIZATION_ID, SIGNPATH_PROJECT_SLUG and
+# SIGNPATH_SIGNING_POLICY_SLUG are set in the repository settings. Without them the release is built
+# unsigned, exactly as before. Signing order: exe -> setup built from the signed exe -> setup -> manifest.json
+# with the SHA256 of the signed files.
 name: release
 
 on:
@@ -8,6 +14,10 @@ on:
 
 permissions:
   contents: write
+  actions: read
+
+env:
+  SIGNING: ${{ secrets.SIGNPATH_API_TOKEN != '' && vars.SIGNPATH_ORGANIZATION_ID != '' && vars.SIGNPATH_PROJECT_SLUG != '' && vars.SIGNPATH_SIGNING_POLICY_SLUG != '' }}
 
 jobs:
   release:
@@ -22,6 +32,8 @@ jobs:
         run: |
           $v = (Select-String -Path src\Version.cs -Pattern 'const string Version = "([^"]+)"').Matches[0].Groups[1].Value
           if ("v$v" -ne "${{ github.ref_name }}") { throw "Tag ${{ github.ref_name }} does not match Version.cs ($v)" }
+          "VERSION=$v" >> $env:GITHUB_ENV
+          if ($env:SIGNING -eq 'true') { "Code signing: on (SignPath)" } else { "Code signing: off (SignPath secret/variables not set), release stays unsigned" }
 
       - name: Build
         shell: cmd
@@ -30,6 +42,41 @@ jobs:
       - name: Test
         shell: cmd
         run: call tests\test.cmd
+
+      # ---- sign the exe (artifact configuration "exe": zip with MissionScriptingManager.exe)
+      - name: Upload unsigned exe
+        if: env.SIGNING == 'true'
+        id: upload-exe
+        uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-exe
+          path: MissionScriptingManager.exe
+          if-no-files-found: error
+
+      - name: Sign exe (SignPath)
+        if: env.SIGNING == 'true'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
+          artifact-configuration-slug: exe
+          github-artifact-id: ${{ steps.upload-exe.outputs.artifact-id }}
+          parameters: |
+            version: ${{ toJSON(env.VERSION) }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 3600   # each release is approved by hand in SignPath
+          output-artifact-directory: signed-exe
+
+      - name: Use signed exe
+        if: env.SIGNING == 'true'
+        shell: pwsh
+        run: |
+          Copy-Item signed-exe\MissionScriptingManager.exe MissionScriptingManager.exe -Force
+          $s = Get-AuthenticodeSignature MissionScriptingManager.exe
+          "exe signature: $($s.Status) $($s.SignerCertificate.Subject)"
+          if ($s.Status -ne 'Valid') { throw "signed exe has no valid signature" }
 
       - name: Inno Setup
         shell: pwsh
@@ -40,6 +87,49 @@ jobs:
       - name: Package (exe, portable zip, setup, manifest.json)
         shell: pwsh
         run: .\tools\package.ps1
+
+      # ---- sign the setup (artifact configuration "setup": zip with MissionScriptingManager-Setup.exe;
+      #      a fixed name, so the SignPath configuration does not depend on the version)
+      - name: Stage unsigned setup
+        if: env.SIGNING == 'true'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory unsigned-setup | Out-Null
+          Copy-Item "dist\MissionScriptingManager-Setup-*.exe" unsigned-setup\MissionScriptingManager-Setup.exe
+
+      - name: Upload unsigned setup
+        if: env.SIGNING == 'true'
+        id: upload-setup
+        uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-setup
+          path: unsigned-setup\MissionScriptingManager-Setup.exe
+          if-no-files-found: error
+
+      - name: Sign setup (SignPath)
+        if: env.SIGNING == 'true'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
+          artifact-configuration-slug: setup
+          github-artifact-id: ${{ steps.upload-setup.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 3600
+          output-artifact-directory: signed-setup
+
+      - name: Use signed setup and update manifest.json
+        if: env.SIGNING == 'true'
+        shell: pwsh
+        run: |
+          $target = (Get-ChildItem "dist\MissionScriptingManager-Setup-*.exe").FullName
+          Copy-Item signed-setup\MissionScriptingManager-Setup.exe $target -Force
+          $s = Get-AuthenticodeSignature $target
+          "setup signature: $($s.Status) $($s.SignerCertificate.Subject)"
+          if ($s.Status -ne 'Valid') { throw "signed setup has no valid signature" }
+          .\tools\package.ps1 -UpdateHashes
 
       - name: Publish release
         shell: pwsh

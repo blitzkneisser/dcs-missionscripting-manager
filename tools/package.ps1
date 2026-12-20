@@ -3,7 +3,9 @@
 #   MissionScriptingManager-<ver>-portable.zip    exe + blocks + README in one folder
 #   MissionScriptingManager-Setup-<ver>.exe       Inno Setup installer (skipped with -NoSetup)
 #   manifest.json                                 version, SHA256 of the downloads, block list (read by the app's update check)
-param([switch]$NoSetup, [string]$Iscc = "")
+# -UpdateHashes only rewrites the SHA256 values in an existing dist\manifest.json (after files in dist\ were replaced
+# by signed copies, see .github\workflows\release.yml).
+param([switch]$NoSetup, [switch]$UpdateHashes, [string]$Iscc = "")
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
@@ -14,6 +16,16 @@ if (-not $m) { throw "Version not found in src\Version.cs" }
 $ver = $m.Matches[0].Groups[1].Value
 $tag = "v$ver"
 if (-not (Test-Path "MissionScriptingManager.exe")) { throw "MissionScriptingManager.exe missing, run build.cmd first" }
+
+if ($UpdateHashes) {
+    $mf = Join-Path $root "dist\manifest.json"
+    $j = Get-Content $mf -Raw | ConvertFrom-Json
+    foreach ($k in "exe", "zip", "setup") {
+        if ($j.$k) { $j.$k.sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $root ("dist\" + ($j.$k.url -split "/")[-1]))).Hash.ToLowerInvariant() }
+    }
+    [IO.File]::WriteAllText($mf, ($j | ConvertTo-Json -Depth 5), (New-Object Text.UTF8Encoding $false))
+    "manifest.json hashes updated"; return
+}
 
 function Get-Sha256([string]$path) { (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() }
 function Get-GitBlobSha([byte[]]$data) {

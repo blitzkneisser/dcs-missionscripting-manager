@@ -18,9 +18,34 @@ Download from the [latest release](https://github.com/blitzkneisser/dcs-missions
 
 Requires Windows 10/11 (.NET Framework 4.x is part of Windows).
 
-**SmartScreen:** the exe and the installer are not code-signed, so Windows may show "Windows protected your PC"
-on the first start. Click **More info** > **Run anyway**. Every download is listed with its SHA256 in the
-release's `manifest.json` if you want to check it (`Get-FileHash <file>` in PowerShell).
+**SmartScreen:** releases up to now are not code-signed (signing via SignPath is being set up, see
+[Code signing policy](#code-signing-policy)), so Windows may show "Windows protected your PC" on the first start.
+Click **More info** > **Run anyway**. Every download is listed with its SHA256 in the release's `manifest.json`
+if you want to check it (`Get-FileHash <file>` in PowerShell).
+
+## Code signing policy
+
+Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by
+[SignPath Foundation](https://signpath.org).
+
+- Only release files built by the GitHub Actions workflow (`.github/workflows/release.yml`) from the public
+  source code of this repository are signed: `MissionScriptingManager.exe` and
+  `MissionScriptingManager-Setup-<version>.exe`. Local builds are never signed.
+- Every signing request is approved by hand.
+- Team roles:
+  - Committers (may change the source without further review): [blitzkneisser](https://github.com/blitzkneisser)
+  - Reviewers (review contributions from others, e.g. pull requests): [blitzkneisser](https://github.com/blitzkneisser)
+  - Approvers (approve each signing request): [blitzkneisser](https://github.com/blitzkneisser)
+
+### Privacy
+
+This program collects no personal data and sends no user data anywhere. The only network access is the update
+check: when **Check for updates on start** is on (default; it can be switched off in the title bar) or when you
+click **Get latest blocks** or **Update**, it downloads the release information (`manifest.json`), the list of
+block files and the files themselves from GitHub (github.com, api.github.com, raw.githubusercontent.com). These
+are plain downloads; like any web request they reveal your IP address and the app version (user agent) to
+GitHub, see the [GitHub Privacy Statement](https://docs.github.com/site-policy/privacy-policies/github-general-privacy-statement).
+Everything else (settings, backups, logs) stays on your computer.
 
 ## Usage
 
@@ -104,6 +129,9 @@ DCS installation) and finds all marked blocks: a line `--<Name> begin ...` up to
 - Releases: bump `AppInfo.Version` in `src\Version.cs`, commit, push a tag `v<version>`. The GitHub Actions
   workflow `.github\workflows\release.yml` builds, tests, packages and publishes the release with the same scripts.
   Optional release notes: `release-notes\v<version>.md`.
+- Code signing: when the SignPath secret and variables are set, the workflow has the exe and the setup signed by
+  SignPath before it computes `manifest.json`; without them it publishes unsigned files. Setup steps:
+  `.signpath/README.md`.
 - `src\icon\make_icon.cmd` redraws the icon (only needed when it should change).
 
 ## Tests
