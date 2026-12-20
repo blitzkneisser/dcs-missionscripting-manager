@@ -1,0 +1,8 @@
+backup/
+tests/work/
+tests/fixtures/
+settings.ini
+*.exe
+*.pdb
+obj/
+bin/
