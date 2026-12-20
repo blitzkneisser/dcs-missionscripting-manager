@@ -13,11 +13,17 @@ namespace MissionScriptingManager
 {
     public class MainForm : Form
     {
-        const string DefaultPath = @"E:\Spiele\DCS World\Scripts\MissionScripting.lua";
         const int CornerRadius = 16, Grip = 6;
         readonly string baseDir = AppDomain.CurrentDomain.BaseDirectory;
-        string SettingsFile { get { return Path.Combine(baseDir, "settings.ini"); } }
         string BlocksDir { get { return Path.Combine(baseDir, "blocks"); } }
+        string StateFile { get { return Path.Combine(baseDir, "blocks.state"); } }
+        readonly Settings settings;
+        readonly MiniToggle autoCheck = new MiniToggle("Check for updates on start");
+        RoundButton latestBtn = new RoundButton("Get latest blocks", false);
+        RoundButton updateBtn = new RoundButton("Update", true);   // header: shown when a newer release exists
+        Manifest appUpdate;              // newer app version found, or null
+        string notice;                   // result of the last block update, shown in the status line
+        bool syncing, restarting;
 
         Header header = new Header();
         TextBox pathBox = new TextBox();
@@ -25,7 +31,8 @@ namespace MissionScriptingManager
         TextBox preview = new TextBox();
         Label stateLabel = new Label();
         Label info = new Label();
-        RoundButton importLink = new RoundButton("Import now", true);
+        RoundButton importLink = new RoundButton("Import now", true);   // action button of the status line
+        Action statusAction;
         RoundPanel statusPanel = new RoundPanel();
         RoundButton applyBtn = new RoundButton("Apply", true);
         List<Block> blocks = new List<Block>();
@@ -57,14 +64,24 @@ namespace MissionScriptingManager
             DoubleBuffered = true;
             SetStyle(ControlStyles.ResizeRedraw, true);
             try { Icon = new Icon(typeof(MainForm).Assembly.GetManifestResourceStream("app.ico")); } catch { }
+            settings = new Settings(Path.Combine(baseDir, "settings.ini"));
+            Log.FilePath = Path.Combine(baseDir, "update.log");
 
             // title bar
-            header.Sub = "Add or remove mission persistence blocks in DCS World\\Scripts\\MissionScripting.lua";
+            header.Sub = "v" + AppInfo.Version + "  ·  Add or remove mission persistence blocks in DCS World\\Scripts\\MissionScripting.lua";
             header.Size = new Size(ClientSize.Width - 2, 74); header.Dock = DockStyle.Top; header.Radius = CornerRadius;
             CaptionButton minBtn = new CaptionButton(false), closeBtn = new CaptionButton(true);
             closeBtn.Location = new Point(header.Width - 46, 10); minBtn.Location = new Point(header.Width - 82, 10);
             closeBtn.Anchor = AnchorStyles.Top | AnchorStyles.Right; minBtn.Anchor = AnchorStyles.Top | AnchorStyles.Right;
             header.Controls.Add(minBtn); header.Controls.Add(closeBtn);
+            autoCheck.BackColor = Theme.Panel; autoCheck.On = settings.GetBool("CheckForUpdates", true);
+            autoCheck.Location = new Point(header.Width - autoCheck.Width - 14, 44); autoCheck.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            autoCheck.Changed += delegate { settings.Set("CheckForUpdates", autoCheck.On ? "true" : "false"); settings.Save(); };
+            header.Controls.Add(autoCheck);
+            updateBtn.Size = new Size(150, 26); updateBtn.Font = new Font("Segoe UI", 9f, FontStyle.Bold); updateBtn.BackColor = Theme.Panel; updateBtn.Visible = false;
+            updateBtn.Location = new Point(header.Width - 82 - 12 - updateBtn.Width, 12); updateBtn.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            updateBtn.Click += delegate { InstallAppUpdate(); };
+            header.Controls.Add(updateBtn);
             minBtn.Click += delegate { WindowState = FormWindowState.Minimized; };
             closeBtn.Click += delegate { Close(); };
 
@@ -81,7 +98,9 @@ namespace MissionScriptingManager
 
             // mission cards
             Label l2 = MakeLabel("MISSIONS", Theme.Orange, true); l2.Location = new Point(20, 170);
-            Label l2b = MakeLabel("switch on = block is in the file", Theme.Dim, false); l2b.Location = new Point(96, 170);
+            Label l2b = MakeLabel("on = in the file", Theme.Dim, false); l2b.Location = new Point(96, 170);
+            latestBtn.Bounds = new Rectangle(204, 164, 136, 26); latestBtn.Font = new Font("Segoe UI", 8.5f);
+            latestBtn.Click += delegate { StartBlockSync(true); };
             RoundPanel listPanel = new RoundPanel(); listPanel.Bounds = new Rectangle(20, 192, 320, 310);
             listPanel.Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left; listPanel.Padding = new Padding(8);
             cards.Dock = DockStyle.Fill; cards.FlowDirection = FlowDirection.TopDown; cards.WrapContents = false; cards.AutoScroll = true;
@@ -111,7 +130,7 @@ namespace MissionScriptingManager
             applyBtn.Bounds = new Rectangle(610, 524, 120, 40); applyBtn.Anchor = AnchorStyles.Bottom | AnchorStyles.Right;
             RoundButton quit = new RoundButton("Exit", false); quit.Bounds = new Rectangle(740, 524, 100, 40); quit.Anchor = AnchorStyles.Bottom | AnchorStyles.Right;
 
-            Controls.AddRange(new Control[] { l1, pathPanel, browse, reload, import, l2, l2b, listPanel, stateLabel, prevPanel, statusPanel, applyBtn, quit, header });
+            Controls.AddRange(new Control[] { l1, pathPanel, browse, reload, import, l2, l2b, latestBtn, listPanel, stateLabel, prevPanel, statusPanel, applyBtn, quit, header });
 
             browse.Click += delegate
             {
@@ -129,12 +148,13 @@ namespace MissionScriptingManager
                 try { d.InitialDirectory = Path.GetDirectoryName(pathBox.Text); d.FileName = Path.GetFileName(pathBox.Text); } catch { }
                 if (d.ShowDialog(this) == DialogResult.OK) ImportFrom(d.FileName);
             };
-            importLink.Click += delegate { ImportFrom(pathBox.Text.Trim()); };
+            importLink.Click += delegate { if (statusAction != null) statusAction(); };
             applyBtn.Click += delegate { DoApply(); };
             quit.Click += delegate { Close(); };
             FormClosing += OnClosing;
 
             pathBox.Text = LoadSettings();
+            SelfUpdate.CleanupOld(Application.ExecutablePath);
             LoadAll();
         }
 
@@ -194,6 +214,146 @@ namespace MissionScriptingManager
             Theme.DarkScrollbars(preview); Theme.DarkScrollbars(cards); Theme.TabWidth(preview, 16);
             if (cardList.Count > 0) cardList[0].Focus(); else applyBtn.Focus();
             pathBox.Select(pathBox.Text.Length, 0);
+            if (autoCheck.On) { CheckAppUpdate(); StartBlockSync(false); }
+        }
+
+        // ---- updates (never write MissionScripting.lua; network errors on the automatic check are only logged)
+
+        void Background(Action work)
+        {
+            System.Threading.ThreadPool.QueueUserWorkItem(delegate { work(); });
+        }
+
+        void Ui(Action a) { try { if (!IsDisposed) BeginInvoke(a); } catch { } }
+
+        void CheckAppUpdate()
+        {
+            string url = settings.Get("UpdateManifestUrl", AppInfo.ManifestUrl);
+            Background(delegate
+            {
+                try
+                {
+                    Manifest m = Manifest.Parse(Http.GetString(url));
+                    Log.Write("manifest: latest " + m.Version + ", running " + AppInfo.Version);
+                    if (Manifest.IsNewer(m.Version, AppInfo.Version) && !string.IsNullOrEmpty(m.ExeUrl))
+                        Ui(delegate { appUpdate = m; updateBtn.Text = "Update to v" + m.Version; updateBtn.Visible = true; UpdateInfo(); });
+                }
+                catch (Exception e) { Log.Write("app update check failed: " + e.Message); }
+            });
+        }
+
+        void InstallAppUpdate()
+        {
+            Manifest m = appUpdate;
+            if (m == null) return;
+            if (Pending() && MessageBox.Show(this, "The switch changes have not been applied yet and will be lost. Update anyway?", Text,
+                    MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+            importLink.Enabled = false; updateBtn.Enabled = false; info.Text = "Downloading v" + m.Version + "...";
+            string exe = Application.ExecutablePath;
+            Background(delegate
+            {
+                try
+                {
+                    SelfUpdate.Install(m, exe);
+                    Log.Write("updated to " + m.Version);
+                    Ui(delegate
+                    {
+                        restarting = true;
+                        System.Diagnostics.Process.Start(exe);
+                        Close();
+                    });
+                }
+                catch (Exception e)
+                {
+                    Log.Write("app update failed: " + e.Message);
+                    Ui(delegate
+                    {
+                        importLink.Enabled = true; updateBtn.Enabled = true; UpdateInfo();
+                        if (MessageBox.Show(this, "The update could not be installed:\n" + e.Message +
+                                "\n\nOpen the download page on GitHub instead?", Text, MessageBoxButtons.YesNo, MessageBoxIcon.Warning) == DialogResult.Yes)
+                            try { System.Diagnostics.Process.Start("https://github.com/" + AppInfo.Repo + "/releases/latest"); } catch { }
+                    });
+                }
+            });
+        }
+
+        // manual = button: asks before overwriting locally changed blocks and reports errors; automatic = silent.
+        void StartBlockSync(bool manual)
+        {
+            if (syncing) return;
+            syncing = true; latestBtn.Enabled = false;
+            if (manual) { notice = "Loading the latest blocks from GitHub..."; UpdateInfo(); }
+            string api = settings.Get("BlocksApiUrl", AppInfo.BlocksApiUrl), dir = BlocksDir, stateFile = StateFile;
+            Background(delegate
+            {
+                SyncResult res = new SyncResult(); string error = null;
+                try
+                {
+                    List<RemoteBlock> remote = BlockSync.ParseListing(Http.GetString(api));
+                    SyncState state = new SyncState(stateFile);
+                    Dictionary<string, string> localShas = BlockSync.LocalShas(dir);
+                    BlockSync.AdoptShipped(state.Known, localShas, Path.Combine(baseDir, "shipped.state"));
+                    foreach (SyncItem it in BlockSync.Plan(remote, localShas, state.Known))
+                    {
+                        try
+                        {
+                            switch (it.Action)
+                            {
+                                case SyncAction.Add: BlockSync.Download(it.Remote, dir); state.Known[it.Remote.File] = it.Remote.Sha; res.Added++; break;
+                                case SyncAction.Update: BlockSync.Download(it.Remote, dir); state.Known[it.Remote.File] = it.Remote.Sha; res.Updated++; break;
+                                case SyncAction.Adopt: state.Known[it.Remote.File] = it.Remote.Sha; break;
+                                case SyncAction.SkipOwn: res.SkippedOwn++; break;
+                                case SyncAction.AskLocalChange:
+                                    bool yes = manual && AskOverwrite(it.Remote.File);
+                                    if (yes) { BlockSync.Download(it.Remote, dir); state.Known[it.Remote.File] = it.Remote.Sha; res.Updated++; }
+                                    else { res.SkippedLocal++; res.AskLater.Add(it); }
+                                    break;
+                            }
+                        }
+                        catch (Exception e) { res.Failed++; Log.Write("block " + it.Remote.File + ": " + e.Message); }
+                    }
+                    state.Save();
+                    Log.Write("block sync (" + (manual ? "manual" : "start") + "): " + res.Summary());
+                }
+                catch (Exception e) { error = e.Message; Log.Write("block sync failed: " + e.Message); }
+                Ui(delegate
+                {
+                    syncing = false; latestBtn.Enabled = true;
+                    if (res.Changed) ReloadKeepingSwitches();
+                    if (error != null) notice = manual ? "Could not load blocks from GitHub: " + error : null;
+                    else if (manual || res.Changed || res.SkippedLocal > 0) notice = res.Summary();
+                    else notice = null;
+                    pendingLocal = res.SkippedLocal;
+                    UpdateInfo();
+                    // the status line shows "Unsaved changes" first, so a manual result would be hidden: show it here
+                    if (manual && notice != null && (errors.Count > 0 || Pending()))
+                        MessageBox.Show(this, notice, Text, MessageBoxButtons.OK, error != null ? MessageBoxIcon.Warning : MessageBoxIcon.Information);
+                });
+            });
+        }
+
+        int pendingLocal;   // blocks with a newer version on GitHub that were changed locally
+
+        bool AskOverwrite(string file)
+        {
+            bool answer = false;
+            Invoke((Action)delegate
+            {
+                answer = MessageBox.Show(this, "blocks\\" + file + " was changed on this computer, and GitHub has a newer version.\n\n" +
+                    "Replace your local version with the one from GitHub?", Text, MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes;
+            });
+            return answer;
+        }
+
+        void ReloadKeepingSwitches()
+        {
+            Dictionary<string, bool> keep = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < blocks.Count && i < cardList.Count; i++) keep[blocks[i].FileName] = cardList[i].On;
+            int sel = selected;
+            LoadAll();
+            for (int i = 0; i < blocks.Count; i++) if (keep.ContainsKey(blocks[i].FileName)) cardList[i].On = keep[blocks[i].FileName];
+            if (sel >= 0 && sel < cardList.Count) Pick(sel);
+            UpdateInfo();
         }
 
         // ---- content
@@ -206,27 +366,14 @@ namespace MissionScriptingManager
 
         string LoadSettings()
         {
-            try
-            {
-                if (File.Exists(SettingsFile))
-                    foreach (string line in File.ReadAllLines(SettingsFile, Encoding.UTF8))
-                        if (line.StartsWith("MissionScriptingPath=", StringComparison.OrdinalIgnoreCase))
-                        {
-                            string v = line.Substring(line.IndexOf('=') + 1).Trim();
-                            if (v.Length > 0) return v;
-                        }
-            }
-            catch { }
-            return DefaultPath;
+            string p = settings.Get("MissionScriptingPath", "");
+            return p.Length > 0 ? p : DcsLocator.Find();
         }
 
         void SaveSettings()
         {
-            try
-            {
-                File.WriteAllText(SettingsFile, "[MissionScriptingManager]\r\nMissionScriptingPath=" + pathBox.Text.Trim() + "\r\n", new UTF8Encoding(false));
-            }
-            catch { }
+            settings.Set("MissionScriptingPath", pathBox.Text.Trim());
+            settings.Save();
         }
 
         static string StateText(BlockState s)
@@ -313,17 +460,27 @@ namespace MissionScriptingManager
         void UpdateInfo()
         {
             applyBtn.Enabled = fileOk && blocks.Count > 0;
-            importLink.Visible = false; info.Width = statusPanel.Width - 32;
+            importLink.Visible = false; info.Width = statusPanel.Width - 32; statusAction = null;
             if (errors.Count > 0) { info.ForeColor = Theme.Bad; info.Text = string.Join("\n", errors.ToArray()); statusPanel.Edge = Theme.Bad; }
             else if (Pending()) { info.ForeColor = Theme.Orange; info.Text = "Unsaved changes. \"Apply\" writes the file and makes a backup first."; statusPanel.Edge = Theme.Orange; }
+            else if (appUpdate != null)
+                ShowAction("Update available: v" + appUpdate.Version + " (you have v" + AppInfo.Version + ").", "Install", InstallAppUpdate);
+            else if (pendingLocal > 0)
+                ShowAction(pendingLocal == 1 ? "1 block has a newer version on GitHub but was changed here."
+                                             : pendingLocal + " blocks have a newer version on GitHub but were changed here.", "Review", delegate { StartBlockSync(true); });
             else if (orphans > 0)
-            {
-                info.ForeColor = Theme.Text; statusPanel.Edge = Theme.Border; importLink.Visible = true; info.Width = statusPanel.Width - 32 - 120;
-                info.Text = orphans == 1 ? "The file contains 1 marked block that has no block file yet."
-                                         : "The file contains " + orphans + " marked blocks that have no block file yet.";
-            }
+                ShowAction(orphans == 1 ? "The file contains 1 marked block that has no block file yet."
+                                        : "The file contains " + orphans + " marked blocks that have no block file yet.", "Import now", delegate { ImportFrom(pathBox.Text.Trim()); });
+            else if (notice != null) { info.ForeColor = Theme.Text; info.Text = notice; statusPanel.Edge = Theme.Border; }
             else { info.ForeColor = Theme.Good; info.Text = "✓  The file matches the selection."; statusPanel.Edge = Theme.Border; }
             statusPanel.Invalidate();
+        }
+
+        void ShowAction(string text, string button, Action action)
+        {
+            info.ForeColor = Theme.Text; statusPanel.Edge = Theme.Orange; info.Text = text;
+            importLink.Text = button; importLink.Visible = true; importLink.Enabled = true; statusAction = action;
+            info.Width = statusPanel.Width - 32 - 120; importLink.Invalidate();
         }
 
         void ImportFrom(string source)
@@ -369,7 +526,7 @@ namespace MissionScriptingManager
 
         void OnClosing(object sender, FormClosingEventArgs e)
         {
-            if (Pending() && MessageBox.Show(this, "The changes have not been applied yet. Exit anyway?", Text,
+            if (!restarting && Pending() && MessageBox.Show(this, "The changes have not been applied yet. Exit anyway?", Text,
                     MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
                 e.Cancel = true;
         }

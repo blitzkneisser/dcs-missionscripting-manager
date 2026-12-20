@@ -216,6 +216,37 @@ namespace MissionScriptingManager
         }
     }
 
+    // Small switch with a label, e.g. "Check for updates on start".
+    class MiniToggle : Control
+    {
+        bool on, hover;
+        public event EventHandler Changed;
+        public MiniToggle(string text)
+        {
+            Text = text; Cursor = Cursors.Hand; Font = new Font("Segoe UI", 8.5f);
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+            Size = new Size(TextRenderer.MeasureText(text, Font).Width + 40, 20);
+        }
+        public bool On { get { return on; } set { on = value; Invalidate(); } }
+        protected override void OnMouseEnter(EventArgs e) { base.OnMouseEnter(e); hover = true; Invalidate(); }
+        protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); hover = false; Invalidate(); }
+        protected override void OnClick(EventArgs e) { base.OnClick(e); on = !on; Invalidate(); if (Changed != null) Changed(this, EventArgs.Empty); }
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics; g.Clear(BackColor); g.SmoothingMode = SmoothingMode.AntiAlias;
+            Rectangle s = new Rectangle(1, (Height - 14) / 2, 26, 14);
+            using (GraphicsPath p = Theme.Round(s, 7))
+            {
+                using (SolidBrush b = new SolidBrush(on ? (hover ? Theme.OrangeHot : Theme.Orange) : Theme.Field)) g.FillPath(b, p);
+                using (Pen pen = new Pen(on ? Theme.Orange : (hover ? Theme.Orange : Theme.Border))) g.DrawPath(pen, p);
+            }
+            int k = 10; Rectangle knob = new Rectangle(on ? s.Right - k - 2 : s.X + 2, s.Y + 2, k, k);
+            using (SolidBrush b = new SolidBrush(on ? Theme.Ink : Theme.Dim)) g.FillEllipse(b, knob);
+            g.SmoothingMode = SmoothingMode.None;
+            TextRenderer.DrawText(g, Text, Font, new Point(s.Right + 6, (Height - Font.Height) / 2), hover ? Theme.Text : Theme.Dim);
+        }
+    }
+
     // Minimize / close button of the own title bar.
     class CaptionButton : Control
     {

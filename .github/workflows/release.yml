@@ -1,0 +1,53 @@
+# Builds, tests and publishes a release when a tag v* is pushed.
+# The same steps run locally with: build.cmd setup  (and tests\test.cmd)
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # full history: shipped.state lists every version of each block
+
+      - name: Check tag matches src\Version.cs
+        shell: pwsh
+        run: |
+          $v = (Select-String -Path src\Version.cs -Pattern 'const string Version = "([^"]+)"').Matches[0].Groups[1].Value
+          if ("v$v" -ne "${{ github.ref_name }}") { throw "Tag ${{ github.ref_name }} does not match Version.cs ($v)" }
+
+      - name: Build
+        shell: cmd
+        run: call build.cmd nopause
+
+      - name: Test
+        shell: cmd
+        run: call tests\test.cmd
+
+      - name: Inno Setup
+        shell: pwsh
+        run: |
+          $found = @("${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe", "$env:ProgramFiles\Inno Setup 6\ISCC.exe") | Where-Object { Test-Path $_ }
+          if (-not $found) { choco install innosetup -y --no-progress }
+
+      - name: Package (exe, portable zip, setup, manifest.json)
+        shell: pwsh
+        run: .\tools\package.ps1
+
+      - name: Publish release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $notes = "release-notes\$tag.md"
+          $files = Get-ChildItem dist -File | ForEach-Object { $_.FullName }
+          if (Test-Path $notes) { gh release create $tag @files --title "MissionScripting Manager $tag" --notes-file $notes }
+          else { gh release create $tag @files --title "MissionScripting Manager $tag" --generate-notes }

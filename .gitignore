@@ -6,3 +6,9 @@ settings.ini
 *.pdb
 obj/
 bin/
+tests/work_real/
+blocks.state
+update.log
+dist/
+*.old
+*.new

@@ -1,0 +1,5 @@
+# block files are compared byte-exact (git blob SHA), keep them as they are
+blocks/*.lua -text
+*.cmd text eol=crlf
+*.iss text eol=crlf
+*.ps1 text eol=crlf

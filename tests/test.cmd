@@ -1,16 +1,16 @@
 @echo off
-rem Tests Core.cs on copies in tests\work (the real DCS file is never touched).
-rem Reference files: the HawgSave installer backups (original without block, older block version).
+rem Tests Core.cs and Updater.cs on copies in tests\work (the real DCS file is never written).
+rem Run 1 always: synthetic MissionScripting.lua (works on any machine and on GitHub Actions).
+rem Run 2 only if present: real reference files in tests\fixtures (local copies, not in the repo).
 setlocal
 set "CSC=%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
 cd /d "%~dp0"
-set "HB=%~dp0..\..\..\missions\A-10C_Tankbuster_Tuesday\hawgsave\backup_MissionScripting"
-if not exist fixtures mkdir fixtures
-if not exist fixtures\with_block.lua copy /y "E:\Spiele\DCS World\Scripts\MissionScripting.lua" fixtures\with_block.lua >nul
-if not exist fixtures\original.lua copy /y "%HB%\MissionScripting_20261216_150443.lua" fixtures\original.lua >nul
-if not exist fixtures\older_block.lua copy /y "%HB%\MissionScripting_20261219_151851.lua" fixtures\older_block.lua >nul
-"%CSC%" /nologo /codepage:65001 /out:work_CoreTest.exe ..\src\Core.cs CoreTest.cs || exit /b 1
-"%~dp0work_CoreTest.exe" ..\blocks work fixtures\with_block.lua fixtures\original.lua fixtures\older_block.lua
+"%CSC%" /nologo /codepage:65001 /out:work_CoreTest.exe /r:System.Web.Extensions.dll ..\src\Version.cs ..\src\Core.cs ..\src\Updater.cs CoreTest.cs || exit /b 1
+"%~dp0work_CoreTest.exe" ..\blocks work
 set RC=%errorlevel%
+if exist fixtures\with_block.lua if exist fixtures\original.lua (
+  "%~dp0work_CoreTest.exe" ..\blocks work_real fixtures\with_block.lua fixtures\original.lua fixtures\older_block.lua
+  if errorlevel 1 set RC=1
+)
 del work_CoreTest.exe
 exit /b %RC%
