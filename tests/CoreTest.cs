@@ -82,7 +82,43 @@ static class CoreTest
         string msg = null;
         try { Core.Apply(target, one, on, backups); } catch (ApplyException e) { msg = e.Message; }
         File.SetAttributes(target, FileAttributes.Normal);
-        Check("read-only: message about rights, unchanged", msg != null && msg.Contains("Schreibrechte") && Same(target, original));
+        Check("read-only: message about rights, unchanged", msg != null && msg.Contains("write access") && Same(target, original));
+
+        // 6. import: detection, already present, differs, broken pairs, round trip
+        List<string> warn = new List<string>();
+        List<FoundBlock> fb = Importer.Find(ScriptFile.Read(withBlock).Text, blocks, blocksDir, warn);
+        Check("import: 1 block found in the installed file, no warnings", fb.Count == 1 && warn.Count == 0 && fb[0].Block.Short == "HawgSave");
+        Check("import: same content as blocks\\hawgsave.lua = AlreadyPresent", fb[0].State == ImportState.AlreadyPresent && fb[0].TargetFile == "hawgsave.lua");
+        Check("import: nothing found in the original file", Importer.Find(ScriptFile.Read(original).Text, blocks, blocksDir, warn).Count == 0 && warn.Count == 0);
+        if (older != null)
+        {
+            fb = Importer.Find(ScriptFile.Read(older).Text, blocks, blocksDir, warn);
+            Check("import: older version = Differs, target hawgsave.lua", fb.Count == 1 && fb[0].State == ImportState.Differs && fb[0].TargetFile == "hawgsave.lua");
+        }
+
+        string importDir = Path.Combine(work, "blocks_import");
+        Directory.CreateDirectory(importDir);
+        fb = Importer.Find(ScriptFile.Read(withBlock).Text, new List<Block>(), importDir, warn);
+        Check("import: unknown block in an empty blocks dir = New, hawgsave.lua", fb.Count == 1 && fb[0].State == ImportState.New && fb[0].TargetFile == "hawgsave.lua");
+        string written = Importer.Write(fb[0], importDir);
+        Check("import: written file is byte-equal to blocks\\hawgsave.lua", Same(written, Path.Combine(blocksDir, "hawgsave.lua")));
+        List<Block> imp = Core.LoadBlocks(importDir, err);
+        File.Copy(withBlock, target, true);
+        Core.Apply(target, imp, off, backups);
+        bool rtOff = Same(target, original);
+        Core.Apply(target, imp, on, backups);
+        Check("import round trip: imported block off/on gives original / installer result", rtOff && Same(target, withBlock));
+        fb = Importer.Find(ScriptFile.Read(withBlock).Text, imp, importDir, warn);
+        Check("import: after import the block counts as AlreadyPresent", fb.Count == 1 && fb[0].State == ImportState.AlreadyPresent);
+
+        string broken = "x = 1\r\n--Foo begin (a)\r\nprint(1)\r\n--Bar begin\r\nprint(2)\r\n--Bar end\r\n--Foo end\r\n" +
+                        "--Baz end\r\n--Qux begin\r\nprint(3)\r\n--Quux end\r\n--Ok begin (fine)\r\nprint(4)\r\n--OK END\r\n--Open begin\r\nprint(5)\r\n";
+        warn = new List<string>();
+        fb = Importer.Find(broken, new List<Block>(), null, warn);
+        Check("broken pairs: only the good block imported", fb.Count == 1 && fb[0].Block.Short == "Ok" && fb[0].Block.Description == "fine");
+        Check("broken pairs: nested, stray end, wrong end, unfinished = 4 warnings", warn.Count == 4);
+        foreach (string w in warn) Console.WriteLine("      warning: " + w);
+        Check("broken pairs: raw text keeps CRLF", fb.Count == 1 && fb[0].Raw == "--Ok begin (fine)\r\nprint(4)\r\n--OK END");
 
         Console.WriteLine(fails == 0 ? "ALL PASSED" : fails + " FAILED");
         return fails == 0 ? 0 : 1;

@@ -27,13 +27,18 @@ namespace MissionScriptingManager
         {
             string text = Encoding.UTF8.GetString(File.ReadAllBytes(path));
             if (text.Length > 0 && text[0] == '\uFEFF') text = text.Substring(1);
+            return Parse(text, Path.GetFileName(path));
+        }
+
+        public static Block Parse(string text, string fileName)
+        {
             text = text.Replace("\r\n", "\n").Replace("\r", "\n");
             List<string> lines = new List<string>(text.Split('\n'));
             while (lines.Count > 0 && lines[lines.Count - 1].Trim().Length == 0) lines.RemoveAt(lines.Count - 1);
             while (lines.Count > 0 && lines[0].Trim().Length == 0) lines.RemoveAt(0);
             if (lines.Count < 2) throw new Exception("Block too short (needs a begin and an end marker line).");
             Block b = new Block();
-            b.FileName = Path.GetFileName(path);
+            b.FileName = fileName;
             b.Begin = lines[0].TrimEnd();
             b.End = lines[lines.Count - 1].TrimEnd();
             if (!b.Begin.StartsWith("--") || !b.End.StartsWith("--"))
@@ -119,8 +124,8 @@ namespace MissionScriptingManager
         {
             int count = Regex.Matches(text, Regex.Escape(Anchor)).Count;
             if (count != 1)
-                throw new ApplyException("MissionScripting.lua sieht anders aus als erwartet (die Zeile \"" + Anchor +
-                    "\" kommt " + count + "-mal vor statt genau einmal). Nichts geändert, bitte von Hand prüfen.");
+                throw new ApplyException("MissionScripting.lua does not look as expected (the line \"" + Anchor +
+                    "\" occurs " + count + " times instead of exactly once). Nothing was changed, please check the file by hand.");
             int i = text.IndexOf(Anchor, StringComparison.Ordinal);
             return text.Substring(0, i) + b.Body.Replace("\n", nl) + nl + nl + text.Substring(i);
         }
@@ -153,11 +158,11 @@ namespace MissionScriptingManager
         // Writes the file. Returns the backup path, or null when nothing had to change.
         public static string Apply(string target, IList<Block> blocks, IList<bool> wanted, string backupDir)
         {
-            if (!File.Exists(target)) throw new ApplyException("Datei nicht gefunden:\n" + target);
+            if (!File.Exists(target)) throw new ApplyException("File not found:\n" + target);
             ScriptFile f = ScriptFile.Read(target);
             string next = Compute(f, blocks, wanted);
             if (next == f.Text) return null;
-            if (DcsRunning()) throw new ApplyException("DCS läuft gerade. Bitte DCS beenden und dann erneut auf Übernehmen klicken.\nEs wurde nichts geändert.");
+            if (DcsRunning()) throw new ApplyException("DCS is running. Please close DCS and click Apply again.\nNothing was changed.");
 
             string backup;
             try
@@ -172,7 +177,7 @@ namespace MissionScriptingManager
             }
             catch (Exception e)
             {
-                throw new ApplyException("Backup konnte nicht angelegt werden, deshalb wurde nichts geändert:\n" + e.Message);
+                throw new ApplyException("Could not create the backup, so nothing was changed:\n" + e.Message);
             }
 
             ScriptFile o = new ScriptFile();
@@ -180,17 +185,131 @@ namespace MissionScriptingManager
             try { File.WriteAllBytes(target, o.ToBytes()); }
             catch (UnauthorizedAccessException)
             {
-                throw new ApplyException("Keine Schreibrechte für:\n" + target +
-                    "\n\nDas Tool bitte per Rechtsklick > \"Als Administrator ausführen\" starten (nötig, wenn DCS z. B. unter \"Programme\" liegt) oder den Schreibschutz der Datei entfernen.\nEs wurde nichts geändert.");
+                throw new ApplyException("No write access to:\n" + target +
+                    "\n\nStart the tool with right-click > \"Run as administrator\" (needed when DCS is installed under \"Program Files\", for example) or remove the read-only flag of the file.\nNothing was changed.");
             }
             catch (IOException e)
             {
-                throw new ApplyException("Die Datei konnte nicht geschrieben werden (evtl. von einem anderen Programm geöffnet):\n" + e.Message +
-                    "\n\nBackup liegt unter:\n" + backup);
+                throw new ApplyException("The file could not be written (maybe it is open in another program):\n" + e.Message +
+                    "\n\nBackup:\n" + backup);
             }
             return backup;
         }
     }
 
     public class ApplyException : Exception { public ApplyException(string m) : base(m) { } }
+
+    // ---- import of marked blocks from an existing Lua file (e.g. a MissionScripting.lua patched by an old installer)
+
+    public enum ImportState { New, AlreadyPresent, Differs }
+
+    public class FoundBlock
+    {
+        public Block Block;        // parsed block (Body with "\n")
+        public string Raw;         // exact text of the block lines in the source file, original line endings
+        public string Nl;          // line ending of the source file
+        public ImportState State;
+        public string TargetFile;  // file name in blocks\ that Import writes
+    }
+
+    public static class Importer
+    {
+        // "--HawgSave begin (anything)" / "--HawgSave end"; the name is one word, case is ignored when pairing.
+        static readonly Regex BeginRx = new Regex(@"^--\s*([A-Za-z0-9_.\-]+)\s+begin\b", RegexOptions.IgnoreCase);
+        static readonly Regex EndRx = new Regex(@"^--\s*([A-Za-z0-9_.\-]+)\s+end\s*$", RegexOptions.IgnoreCase);
+
+        public static List<FoundBlock> Find(string text, IList<Block> existing, string blocksDir, List<string> warnings)
+        {
+            List<FoundBlock> found = new List<FoundBlock>();
+            string nl = text.Contains("\r\n") ? "\r\n" : "\n";
+            // line start offsets, so the raw text can be cut out byte-exact
+            List<int> starts = new List<int>(); List<string> lines = new List<string>();
+            int pos = 0;
+            while (pos <= text.Length)
+            {
+                int e = text.IndexOf('\n', pos);
+                string line = e < 0 ? text.Substring(pos) : text.Substring(pos, e - pos);
+                starts.Add(pos); lines.Add(line.TrimEnd('\r'));
+                if (e < 0) break;
+                pos = e + 1;
+            }
+
+            int open = -1; string openName = null;
+            string skipTo = null;   // after a nested begin: ignore everything up to the end of the outer block
+            for (int i = 0; i < lines.Count; i++)
+            {
+                string t = lines[i].Trim();
+                Match mb = BeginRx.Match(t), me = EndRx.Match(t);
+                if (skipTo != null)
+                {
+                    if (me.Success && string.Equals(me.Groups[1].Value, skipTo, StringComparison.OrdinalIgnoreCase)) skipTo = null;
+                    continue;
+                }
+                if (mb.Success)
+                {
+                    if (open >= 0)
+                    {
+                        warnings.Add("Line " + (open + 1) + ": \"" + openName + " begin\" has another begin inside (line " + (i + 1) +
+                            ", nested or unfinished), skipped up to \"" + openName + " end\".");
+                        skipTo = openName; open = -1;
+                        continue;
+                    }
+                    open = i; openName = mb.Groups[1].Value;
+                }
+                else if (me.Success)
+                {
+                    string n = me.Groups[1].Value;
+                    if (open < 0) { warnings.Add("Line " + (i + 1) + ": \"" + n + " end\" without a begin, skipped."); continue; }
+                    if (!string.Equals(n, openName, StringComparison.OrdinalIgnoreCase))
+                    {
+                        warnings.Add("Line " + (i + 1) + ": \"" + n + " end\" does not match \"" + openName + " begin\" in line " + (open + 1) + ", skipped.");
+                        open = -1; continue;
+                    }
+                    int from = starts[open], to = starts[i] + lines[i].Length;
+                    string raw = text.Substring(from, to - from);
+                    try
+                    {
+                        FoundBlock f = new FoundBlock();
+                        f.Raw = raw; f.Nl = nl;
+                        f.Block = Block.Parse(raw, "");
+                        found.Add(f);
+                    }
+                    catch (Exception ex) { warnings.Add("Line " + (open + 1) + ": " + ex.Message); }
+                    open = -1;
+                }
+            }
+            if (open >= 0) warnings.Add("Line " + (open + 1) + ": \"" + openName + " begin\" has no end, skipped.");
+            if (skipTo != null) warnings.Add("\"" + skipTo + " end\" never found, the rest of the file was skipped.");
+
+            foreach (FoundBlock f in found) Classify(f, existing, blocksDir);
+            return found;
+        }
+
+        static void Classify(FoundBlock f, IList<Block> existing, string blocksDir)
+        {
+            foreach (Block b in existing)
+                if (string.Equals(b.Begin, f.Block.Begin, StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(b.End, f.Block.End, StringComparison.OrdinalIgnoreCase))
+                {
+                    f.State = b.Body == f.Block.Body ? ImportState.AlreadyPresent : ImportState.Differs;
+                    f.TargetFile = b.FileName; f.Block.FileName = b.FileName;
+                    return;
+                }
+            f.State = ImportState.New;
+            string baseName = Regex.Replace(f.Block.Short.ToLowerInvariant(), @"[^a-z0-9_\-]+", "_").Trim('_');
+            if (baseName.Length == 0) baseName = "block";
+            string name = baseName + ".lua"; int n = 2;
+            while (blocksDir != null && File.Exists(Path.Combine(blocksDir, name))) name = baseName + "_" + (n++) + ".lua";
+            f.TargetFile = name; f.Block.FileName = name;
+        }
+
+        // Writes the block lines exactly as they are in the source file, plus one line break.
+        public static string Write(FoundBlock f, string blocksDir)
+        {
+            Directory.CreateDirectory(blocksDir);
+            string path = Path.Combine(blocksDir, f.TargetFile);
+            File.WriteAllBytes(path, new UTF8Encoding(false).GetBytes(f.Raw + f.Nl));
+            return path;
+        }
+    }
 }

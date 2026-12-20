@@ -30,23 +30,26 @@ namespace MissionScriptingManager
         [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr h, int msg, IntPtr w, ref int l);
         public static void TabWidth(TextBox t, int dialogUnits) { try { int v = dialogUnits; SendMessage(t.Handle, 0xCB, (IntPtr)1, ref v); t.Invalidate(); } catch { } }
 
-        // Dark title bar, rounded window corners and dark caption colour (Windows 10 20H1+ / 11; ignored elsewhere).
+        // Dark mode, no DWM corner rounding (the form clips itself) and dark caption colour (Windows 10 20H1+ / 11; ignored elsewhere).
         public static void StyleWindow(IntPtr h)
         {
             try
             {
                 int on = 1;
                 if (DwmSetWindowAttribute(h, 20, ref on, 4) != 0) DwmSetWindowAttribute(h, 19, ref on, 4);
-                int round = 2; DwmSetWindowAttribute(h, 33, ref round, 4);           // DWMWA_WINDOW_CORNER_PREFERENCE = ROUND
+                int round = 1; DwmSetWindowAttribute(h, 33, ref round, 4);           // DWMWA_WINDOW_CORNER_PREFERENCE = DONOTROUND (own 16 px region instead)
                 int caption = Back.R | (Back.G << 8) | (Back.B << 16); DwmSetWindowAttribute(h, 35, ref caption, 4);
                 int border = Border.R | (Border.G << 8) | (Border.B << 16); DwmSetWindowAttribute(h, 34, ref border, 4);
             }
             catch { }
         }
 
+        // Standard Windows 11 rounding for normal (bordered) windows such as dialogs.
+        public static void RoundCorners(IntPtr h) { try { int r = 2; DwmSetWindowAttribute(h, 33, ref r, 4); } catch { } }
+
         public static void DarkScrollbars(Control c)
         {
-            try { SetWindowTheme(c.Handle, c is TextBox ? "DarkMode_CFD" : "DarkMode_Explorer", null); } catch { }
+            try { SetWindowTheme(c.Handle, "DarkMode_Explorer", null); } catch { }
         }
 
         public static GraphicsPath Round(RectangleF r, float rad)
@@ -133,7 +136,8 @@ namespace MissionScriptingManager
     {
         public string Title = "", Desc = "", Note = "";
         public Color NoteColor = Theme.Dim;
-        bool on, selected, hover, hoverSwitch;
+        bool on, selected, hover, hoverSwitch, locked;
+        public bool Locked { get { return locked; } set { locked = value; Invalidate(); } }   // shown dimmed, switch cannot be changed
         public event EventHandler Toggled, Picked;
 
         public MissionCard()
@@ -148,7 +152,7 @@ namespace MissionScriptingManager
 
         public void Toggle()
         {
-            if (!Enabled) return;
+            if (!Enabled || locked) return;
             on = !on; Invalidate();
             if (Toggled != null) Toggled(this, EventArgs.Empty);
         }
@@ -190,7 +194,7 @@ namespace MissionScriptingManager
 
             // toggle switch
             Rectangle s = SwitchRect;
-            Color track = !Enabled ? Theme.Panel : on ? (hoverSwitch ? Theme.OrangeHot : Theme.Orange) : (hoverSwitch ? Theme.Border : Theme.Field);
+            Color track = !Enabled || locked ? Theme.Panel : on ? (hoverSwitch ? Theme.OrangeHot : Theme.Orange) : (hoverSwitch ? Theme.Border : Theme.Field);
             using (GraphicsPath p = Theme.Round(s, s.Height / 2f))
             {
                 using (SolidBrush b = new SolidBrush(track)) g.FillPath(b, p);
@@ -202,31 +206,95 @@ namespace MissionScriptingManager
             g.SmoothingMode = SmoothingMode.None;
 
             int tx = 16, tw = s.X - tx - 10;
-            TextRenderer.DrawText(g, Title, Font, new Rectangle(tx, 9, tw, 22), Enabled ? Theme.Text : Theme.Dim,
+            TextRenderer.DrawText(g, Title, Font, new Rectangle(tx, 9, tw, 22), Enabled && !locked ? Theme.Text : Theme.Dim,
                 TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
             using (Font small = new Font("Segoe UI", 8.5f))
             {
-                TextRenderer.DrawText(g, Desc, small, new Rectangle(tx, 32, tw, 18), Enabled ? Theme.Text : Theme.Dim, TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+                TextRenderer.DrawText(g, Desc, small, new Rectangle(tx, 32, tw, 18), Enabled && !locked ? Theme.Text : Theme.Dim, TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
                 TextRenderer.DrawText(g, Note, small, new Rectangle(tx, 51, tw, 18), NoteColor, TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
             }
         }
     }
 
-    // Header strip: title in orange, subtitle, thin orange line below.
+    // Minimize / close button of the own title bar.
+    class CaptionButton : Control
+    {
+        readonly bool close; bool hover, down;
+        public CaptionButton(bool isClose)
+        {
+            close = isClose; Size = new Size(34, 28); Cursor = Cursors.Hand; BackColor = Theme.Panel;
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint, true);
+        }
+        protected override void OnMouseEnter(EventArgs e) { base.OnMouseEnter(e); hover = true; Invalidate(); }
+        protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); hover = false; down = false; Invalidate(); }
+        protected override void OnMouseDown(MouseEventArgs e) { base.OnMouseDown(e); down = true; Invalidate(); }
+        protected override void OnMouseUp(MouseEventArgs e) { base.OnMouseUp(e); down = false; Invalidate(); }
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics; g.Clear(BackColor); g.SmoothingMode = SmoothingMode.AntiAlias;
+            if (hover)
+            {
+                Color c = close ? (down ? Color.FromArgb(0xB0, 0x20, 0x20) : Color.FromArgb(0xD9, 0x3A, 0x30)) : (down ? Theme.OrangeDim : Theme.CardHover);
+                using (GraphicsPath p = Theme.Round(new RectangleF(1, 1, Width - 2, Height - 2), 7)) using (SolidBrush b = new SolidBrush(c)) g.FillPath(b, p);
+            }
+            Color fg = hover ? Color.White : Theme.Dim;
+            float cx = Width / 2f, cy = Height / 2f;
+            using (Pen pen = new Pen(fg, 1.6f))
+            {
+                pen.StartCap = LineCap.Round; pen.EndCap = LineCap.Round;
+                if (close) { g.DrawLine(pen, cx - 5, cy - 5, cx + 5, cy + 5); g.DrawLine(pen, cx + 5, cy - 5, cx - 5, cy + 5); }
+                else g.DrawLine(pen, cx - 6, cy, cx + 6, cy);
+            }
+        }
+    }
+
+    // Header strip = own title bar: icon, title in orange, subtitle, thin orange line below; drag moves the window.
     class Header : Control
     {
         public string Sub = "";
-        public Header() { SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw | ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint, true); Height = 70; BackColor = Theme.Panel; }
+        public int Radius = 16;
+        [DllImport("user32.dll")] static extern bool ReleaseCapture();
+        [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr h, int msg, IntPtr w, IntPtr l);
+
+        public Header() { SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw | ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint, true); Height = 74; BackColor = Theme.Panel; }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            base.OnMouseDown(e);
+            Form f = FindForm();
+            if (e.Button == MouseButtons.Left && f != null) { ReleaseCapture(); SendMessage(f.Handle, 0xA1, (IntPtr)2, IntPtr.Zero); } // WM_NCLBUTTONDOWN, HTCAPTION
+        }
+
+        // Let the window's resize border through at the top, left and right edge.
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == 0x84)
+            {
+                Point p = PointToClient(new Point((short)((long)m.LParam & 0xFFFF), (short)(((long)m.LParam >> 16) & 0xFFFF)));
+                if (p.Y < 6 || p.X < 6 || p.X > Width - 6) { m.Result = (IntPtr)(-1); return; } // HTTRANSPARENT
+            }
+            base.WndProc(ref m);
+        }
+
         protected override void OnPaint(PaintEventArgs e)
         {
-            Graphics g = e.Graphics; g.Clear(BackColor);
+            Graphics g = e.Graphics; g.Clear(Theme.Back);
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            using (GraphicsPath p = new GraphicsPath())
+            {
+                float d = Radius * 2;
+                p.AddArc(0, 0, d, d, 180, 90); p.AddArc(Width - d - 1, 0, d, d, 270, 90);
+                p.AddLine(Width - 1, Height, 0, Height); p.CloseFigure();
+                using (SolidBrush b = new SolidBrush(BackColor)) g.FillPath(b, p);
+            }
+            g.SmoothingMode = SmoothingMode.None;
             Icon ico = FindForm() != null ? FindForm().Icon : null;
             int x = 18;
-            if (ico != null) using (Icon i = new Icon(ico, 40, 40)) { g.DrawIcon(i, new Rectangle(18, 14, 40, 40)); x = 70; }
+            if (ico != null) using (Icon i = new Icon(ico, 40, 40)) { g.DrawIcon(i, new Rectangle(20, 16, 40, 40)); x = 70; }
             using (Font f = new Font("Segoe UI Semibold", 15f))
-                TextRenderer.DrawText(g, "MISSION SCRIPTING MANAGER", f, new Point(x - 4, 10), Theme.Orange);
+                TextRenderer.DrawText(g, "MISSION SCRIPTING MANAGER", f, new Point(x - 2, 12), Theme.Orange);
             using (Font f = new Font("Segoe UI", 9f))
-                TextRenderer.DrawText(g, Sub, f, new Point(x - 2, 40), Theme.Dim);
+                TextRenderer.DrawText(g, Sub, f, new Point(x, 42), Theme.Dim);
             using (SolidBrush b = new SolidBrush(Theme.Orange)) g.FillRectangle(b, 0, Height - 2, Width, 2);
         }
     }
