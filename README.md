@@ -146,3 +146,7 @@ DCS installation) and finds all marked blocks: a line `--<Name> begin ...` up to
 - Updates: version compare, manifest parsing, SHA256 / git blob SHA, self-update rejects a wrong SHA and swaps the
   exe on a correct one, block update rules (new, update, unchanged, own block, locally changed, shipped blocks),
   block download checks, settings and state files.
+
+## License
+
+[MIT](LICENSE), Copyright (c) 2026 blitzkneisser.

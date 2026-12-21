@@ -3,6 +3,8 @@ using System.Reflection;
 
 [assembly: AssemblyTitle("MissionScripting Manager")]
 [assembly: AssemblyProduct("MissionScripting Manager")]
+[assembly: AssemblyCompany("blitzkneisser")]
+[assembly: AssemblyCopyright("Copyright (c) 2026 blitzkneisser, MIT License")]
 [assembly: AssemblyVersion(MissionScriptingManager.AppInfo.Version + ".0")]
 [assembly: AssemblyFileVersion(MissionScriptingManager.AppInfo.Version + ".0")]
 [assembly: AssemblyInformationalVersion(MissionScriptingManager.AppInfo.Version)]

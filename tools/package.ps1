@@ -60,7 +60,7 @@ foreach ($f in Get-ChildItem "blocks\*.lua" | Sort-Object Name) {
     Copy-Item $f.FullName (Join-Path $stage "blocks")
 }
 [IO.File]::WriteAllLines((Join-Path $stage "shipped.state"), [string[]]$lines)
-Copy-Item "MissionScriptingManager.exe", "README.md" $stage
+Copy-Item "MissionScriptingManager.exe", "README.md", "LICENSE" $stage
 
 # standalone exe and portable zip
 Copy-Item "MissionScriptingManager.exe" $dist

@@ -19,6 +19,7 @@ AppName={#MyAppName}
 AppVersion={#MyAppVersion}
 AppVerName={#MyAppName} {#MyAppVersion}
 AppPublisher=blitzkneisser
+AppCopyright=Copyright (c) 2026 blitzkneisser, MIT License
 AppPublisherURL={#MyAppUrl}
 AppSupportURL={#MyAppUrl}/issues
 AppUpdatesURL={#MyAppUrl}/releases
@@ -45,6 +46,7 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 [Files]
 Source: "{#StageDir}\{#MyAppExe}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#StageDir}\README.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#StageDir}\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
 Source: "{#StageDir}\shipped.state"; DestDir: "{app}"; Flags: ignoreversion
 ; blocks: never overwrite (the app updates untouched ones itself) and never remove (may be edited by the user)
 Source: "{#StageDir}\blocks\*.lua"; DestDir: "{app}\blocks"; Flags: onlyifdoesntexist uninsneveruninstall
