@@ -94,7 +94,8 @@ After a DCS update or repair (which restores the original file) just start the t
   for example `--HawgSave begin (Tankbuster Tuesday campaign save)` ... `--HawgSave end`.
   Every file becomes one card. The text in parentheses is shown as the description.
   - `hawgsave.lua`: campaign save of Tankbuster Tuesday.
-  - `shantysave.lua`: campaign save of Black Sea Shanty (files `Saved Games\DCS\black_sea_shanty_<slot>.txt`).
+  - `4s_save.lua`: campaign save of the Small Scale Skirmish Series (4S): Black Sea Shanty and Mind the Gap
+    (files `Saved Games\DCS\4S_<mission>_<variant>.txt`; versions before the rename use `black_sea_shanty_<slot>.txt`).
   - **New mission** = put a new file into `blocks\` (or import it, see below) and start the tool.
     Blocks pushed to this repository reach all users with the next update check.
 - `settings.ini` (next to the exe), all keys optional:
