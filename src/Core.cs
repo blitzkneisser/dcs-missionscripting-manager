@@ -195,6 +195,28 @@ namespace MissionScriptingManager
             }
             return backup;
         }
+
+        // Another block file with the same markers: the text in MissionScripting.lua then belongs to that one as well.
+        public static bool SharesMarkers(IList<Block> blocks, int index)
+        {
+            for (int k = 0; k < blocks.Count; k++)
+                if (k != index && blocks[k].Begin == blocks[index].Begin && blocks[k].End == blocks[index].End) return true;
+            return false;
+        }
+
+        // Takes a block file out of blocks\ by moving it to the backup folder, so it can be imported again.
+        // Returns the path of the copy, or null when the file was already gone.
+        public static string DeleteBlockFile(string blocksDir, string fileName, string backupDir)
+        {
+            string source = Path.Combine(blocksDir, fileName);
+            if (!File.Exists(source)) return null;
+            Directory.CreateDirectory(backupDir);
+            string stem = Path.Combine(backupDir, Path.GetFileNameWithoutExtension(fileName) + "_" + DateTime.Now.ToString("yyyyMMdd_HHmmss"));
+            string copy = stem + ".lua"; int n = 1;
+            while (File.Exists(copy)) copy = stem + "_" + (n++) + ".lua";
+            File.Move(source, copy);
+            return copy;
+        }
     }
 
     public class ApplyException : Exception { public ApplyException(string m) : base(m) { } }

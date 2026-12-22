@@ -17,10 +17,14 @@ namespace MissionScriptingManager
         readonly string baseDir = AppDomain.CurrentDomain.BaseDirectory;
         string BlocksDir { get { return Path.Combine(baseDir, "blocks"); } }
         string StateFile { get { return Path.Combine(baseDir, "blocks.state"); } }
+        string RemoteFile { get { return Path.Combine(baseDir, "remote.state"); } }   // last block list seen on GitHub
         readonly Settings settings;
         readonly MiniToggle autoCheck = new MiniToggle("Check for updates on start");
         RoundButton latestBtn = new RoundButton("Get latest blocks", false);
         RoundButton updateBtn = new RoundButton("Update", true);   // header: shown when a newer release exists
+        RoundButton deleteBtn = new RoundButton("Delete file", false);   // only for local files, see UpdateLocal
+        IDictionary<string, string> remoteFiles = new Dictionary<string, string>(), knownFiles = new Dictionary<string, string>();
+        string loadedPath = "";          // the MissionScripting.lua the cards were read from
         Manifest appUpdate;              // newer app version found, or null
         string notice;                   // result of the last block update, shown in the status line
         bool syncing, restarting;
@@ -109,8 +113,11 @@ namespace MissionScriptingManager
             listPanel.Controls.Add(cards);
 
             // preview
-            stateLabel.AutoSize = false; stateLabel.Bounds = new Rectangle(356, 170, 484, 20); stateLabel.ForeColor = Theme.Dim;
+            stateLabel.AutoSize = false; stateLabel.Bounds = new Rectangle(356, 170, 376, 20); stateLabel.AutoEllipsis = true; stateLabel.ForeColor = Theme.Dim;
             stateLabel.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right; stateLabel.Font = new Font("Segoe UI Semibold", 9f);
+            deleteBtn.Bounds = new Rectangle(740, 164, 100, 26); deleteBtn.Font = new Font("Segoe UI", 8.5f);
+            deleteBtn.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            deleteBtn.Click += delegate { DeleteSelected(); };
             RoundPanel prevPanel = new RoundPanel(); prevPanel.Fill = Theme.Field; prevPanel.Bounds = new Rectangle(356, 192, 484, 310);
             prevPanel.Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right; prevPanel.Padding = new Padding(12, 10, 6, 8);
             preview.Multiline = true; preview.ReadOnly = true; preview.ScrollBars = ScrollBars.Vertical; preview.WordWrap = true;
@@ -130,7 +137,7 @@ namespace MissionScriptingManager
             applyBtn.Bounds = new Rectangle(610, 524, 120, 40); applyBtn.Anchor = AnchorStyles.Bottom | AnchorStyles.Right;
             RoundButton quit = new RoundButton("Exit", false); quit.Bounds = new Rectangle(740, 524, 100, 40); quit.Anchor = AnchorStyles.Bottom | AnchorStyles.Right;
 
-            Controls.AddRange(new Control[] { l1, pathPanel, browse, reload, import, l2, l2b, latestBtn, listPanel, stateLabel, prevPanel, statusPanel, applyBtn, quit, header });
+            Controls.AddRange(new Control[] { l1, pathPanel, browse, reload, import, l2, l2b, latestBtn, listPanel, stateLabel, deleteBtn, prevPanel, statusPanel, applyBtn, quit, header });
 
             browse.Click += delegate
             {
@@ -281,15 +288,16 @@ namespace MissionScriptingManager
         void StartBlockSync(bool manual)
         {
             if (syncing) return;
-            syncing = true; latestBtn.Enabled = false;
+            syncing = true; latestBtn.Enabled = false; UpdateLocal();
             if (manual) { notice = "Loading the latest blocks from GitHub..."; UpdateInfo(); }
-            string api = settings.Get("BlocksApiUrl", AppInfo.BlocksApiUrl), dir = BlocksDir, stateFile = StateFile;
+            string api = settings.Get("BlocksApiUrl", AppInfo.BlocksApiUrl), dir = BlocksDir, stateFile = StateFile, remoteFile = RemoteFile;
             Background(delegate
             {
                 SyncResult res = new SyncResult(); string error = null;
                 try
                 {
                     List<RemoteBlock> remote = BlockSync.ParseListing(Http.GetString(api));
+                    if (remote.Count > 0) BlockSync.SaveRemote(remoteFile, remote);
                     SyncState state = new SyncState(stateFile);
                     Dictionary<string, string> localShas = BlockSync.LocalShas(dir);
                     BlockSync.AdoptShipped(state.Known, localShas, Path.Combine(baseDir, "shipped.state"));
@@ -319,7 +327,7 @@ namespace MissionScriptingManager
                 Ui(delegate
                 {
                     syncing = false; latestBtn.Enabled = true;
-                    if (res.Changed) ReloadKeepingSwitches();
+                    if (res.Changed) ReloadKeepingSwitches(); else LoadRemoteState();
                     if (error != null) notice = manual ? "Could not load blocks from GitHub: " + error : null;
                     else if (manual || res.Changed || res.SkippedLocal > 0) notice = res.Summary();
                     else notice = null;
@@ -354,6 +362,65 @@ namespace MissionScriptingManager
             for (int i = 0; i < blocks.Count; i++) if (keep.ContainsKey(blocks[i].FileName)) cardList[i].On = keep[blocks[i].FileName];
             if (sel >= 0 && sel < cardList.Count) Pick(sel);
             UpdateInfo();
+        }
+
+        // ---- local files: block files that GitHub does not have (any more)
+
+        void LoadRemoteState()
+        {
+            remoteFiles = new SyncState(RemoteFile).Known; knownFiles = new SyncState(StateFile).Known;
+            UpdateLocal();
+        }
+
+        bool IsLocal(int i) { return i >= 0 && i < blocks.Count && BlockSync.IsLocalOnly(blocks[i].FileName, remoteFiles); }
+
+        // Badges on the cards, state line of the selected block and the delete button. A file that is still on GitHub
+        // cannot be deleted, because the next update check would download it again (its switch is enough).
+        void UpdateLocal()
+        {
+            for (int i = 0; i < cardList.Count; i++) cardList[i].Badge = IsLocal(i) ? "LOCAL FILE" : "";
+            deleteBtn.Enabled = fileOk && !syncing && IsLocal(selected);
+            if (selected < 0 || selected >= blocks.Count) { stateLabel.Text = ""; return; }
+            BlockState s = states[selected];
+            stateLabel.Text = "In the file: " + StateText(s) + (IsLocal(selected)
+                ? "  ·  local file, " + (knownFiles.ContainsKey(blocks[selected].FileName) ? "no longer on GitHub" : "not on GitHub")
+                : s == BlockState.InstalledOtherVersion ? "  (Apply updates it)" : "");
+            stateLabel.ForeColor = StateColor(s);
+        }
+
+        void DeleteSelected()
+        {
+            int i = selected;
+            if (syncing || !fileOk || !IsLocal(i)) return;
+            Block b = blocks[i];
+            string backupDir = Path.Combine(baseDir, "backup");
+            string scriptBackup = null;
+            try
+            {
+                // read the file again, it may have changed since the cards were loaded
+                bool inUse = Core.StateOf(ScriptFile.Read(loadedPath).Text, b) != BlockState.Missing && !Core.SharesMarkers(blocks, i);
+                string ask = "Delete blocks\\" + b.FileName + "?\n\n" + (inUse
+                    ? "The block is still in MissionScripting.lua and will be removed there too. Missions that need it can then no longer save.\n\n"
+                    : "") + "A copy is kept in backup\\blocks.";
+                if (MessageBox.Show(this, ask, Text, MessageBoxButtons.YesNo, inUse ? MessageBoxIcon.Warning : MessageBoxIcon.Question,
+                        MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+                // MissionScripting.lua first: if that fails, the block file stays and nothing is lost
+                if (inUse) scriptBackup = Core.Apply(loadedPath, new Block[] { b }, new bool[] { false }, backupDir);
+                Core.DeleteBlockFile(BlocksDir, b.FileName, Path.Combine(backupDir, "blocks"));
+                Log.Write("deleted blocks\\" + b.FileName + (scriptBackup != null ? " and removed it from MissionScripting.lua" : ""));
+                notice = b.FileName + " was deleted. A copy is in backup\\blocks.";
+            }
+            catch (ApplyException e) { MessageBox.Show(this, e.Message + "\n\nThe block file was not deleted.", Text, MessageBoxButtons.OK, MessageBoxIcon.Warning); }
+            catch (Exception e)
+            {
+                MessageBox.Show(this, "Could not delete the block file:\n" + e.Message +
+                    (scriptBackup != null ? "\n\nThe block was already removed from MissionScripting.lua. Backup:\n" + scriptBackup : ""),
+                    Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+            ReloadKeepingSwitches();
+            if (scriptBackup != null && !File.Exists(Path.Combine(BlocksDir, b.FileName)))
+                MessageBox.Show(this, b.FileName + " was deleted and its block removed from MissionScripting.lua.\n\nBackup:\n" + scriptBackup +
+                    "\n\nThe change takes effect the next time DCS starts.", Text, MessageBoxButtons.OK, MessageBoxIcon.Information);
         }
 
         // ---- content
@@ -399,6 +466,7 @@ namespace MissionScriptingManager
             fileOk = false; orphans = 0;
             string text = null;
             string path = pathBox.Text.Trim();
+            loadedPath = path;
             try { if (File.Exists(path)) { text = ScriptFile.Read(path).Text; fileOk = true; } }
             catch (Exception e) { errors.Add("Cannot read the file: " + e.Message); }
             if (!fileOk && errors.Count == 0) errors.Add("MissionScripting.lua not found. Please choose it with Browse...");
@@ -425,6 +493,7 @@ namespace MissionScriptingManager
             }
             cards.ResumeLayout();
             FitCards();
+            LoadRemoteState();
             if (blocks.Count == 0 && orphans == 0) errors.Add("No block files in " + BlocksDir);
             Pick(blocks.Count > 0 ? 0 : -1);
             UpdateInfo();
@@ -434,11 +503,9 @@ namespace MissionScriptingManager
         {
             selected = i;
             for (int k = 0; k < cardList.Count; k++) cardList[k].Selected = k == i;
-            if (i < 0 || i >= blocks.Count) { preview.Text = ""; stateLabel.Text = ""; return; }
+            if (i < 0 || i >= blocks.Count) { preview.Text = ""; UpdateLocal(); return; }
             preview.Text = blocks[i].Body.Replace("\n", "\r\n");
-            BlockState s = states[i];
-            stateLabel.Text = "In the file: " + StateText(s) + (s == BlockState.InstalledOtherVersion ? "  (Apply updates it)" : "");
-            stateLabel.ForeColor = StateColor(s);
+            UpdateLocal();
         }
 
         List<bool> Wanted()

@@ -62,3 +62,4 @@ Filename: "{app}\{#MyAppExe}"; Description: "{cm:LaunchProgram,{#MyAppName}}"; F
 ; files the app creates itself and that are safe to drop; settings.ini, backup\, blocks\ and blocks.state stay
 Type: files; Name: "{app}\{#MyAppExe}.old"
 Type: files; Name: "{app}\{#MyAppExe}.new"
+Type: files; Name: "{app}\remote.state"

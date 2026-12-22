@@ -224,6 +224,7 @@ namespace MissionScriptingManager
                 if (path != null && File.Exists(path))
                     foreach (string l in File.ReadAllLines(path))
                     {
+                        if (l.StartsWith("#")) continue;
                         int i = l.IndexOf('=');
                         if (i > 0) Known[l.Substring(0, i).Trim()] = l.Substring(i + 1).Trim();
                     }
@@ -277,6 +278,22 @@ namespace MissionScriptingManager
             }
             return plan;
         }
+
+        // remote.state remembers the last block list seen on GitHub, so local files are marked offline too.
+        public static void SaveRemote(string path, IList<RemoteBlock> remote)
+        {
+            List<string> o = new List<string>();
+            o.Add("# block files on GitHub at the last check: file=git blob sha");
+            foreach (RemoteBlock r in remote) o.Add(r.File + "=" + r.Sha);
+            File.WriteAllLines(path, o.ToArray());
+        }
+
+        // True when GitHub has no block file with this name. An empty list means "never checked": nothing is marked then.
+        public static bool IsLocalOnly(string file, IDictionary<string, string> remote)
+        {
+            return remote != null && remote.Count > 0 && !remote.ContainsKey(file);
+        }
+
         static bool Eq(string a, string b) { return string.Equals(a, b, StringComparison.OrdinalIgnoreCase); }
 
         // shipped.state (written by the release build next to the exe) lists every version the repo ever had of each

@@ -8,7 +8,9 @@ obj/
 bin/
 tests/work_real/
 blocks.state
+remote.state
 update.log
 dist/
 *.old
 *.new
+tests/work_ui/

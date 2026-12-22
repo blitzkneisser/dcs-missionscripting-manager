@@ -86,6 +86,17 @@ static class CoreTest
         SyncState st = new SyncState(sf); st.Known["a.lua"] = "abc"; st.Save();
         Check("sync state saved and read back", new SyncState(sf).Known["a.lua"] == "abc");
 
+        Check("sync state: comment line is not taken as an entry", new SyncState(sf).Known.Count == 1);
+
+        // local files: marked when GitHub has no file with that name, never when the list is unknown
+        string rf = Path.Combine(work, "remote.state");
+        BlockSync.SaveRemote(rf, remote);
+        Dictionary<string, string> rk = new SyncState(rf).Known;
+        Check("local file: gone from GitHub = marked, still there (any case) = not marked",
+              BlockSync.IsLocalOnly("shantysave.lua", rk) && !BlockSync.IsLocalOnly("SAME.lua", rk));
+        Check("local file: GitHub never checked = nothing marked",
+              !BlockSync.IsLocalOnly("shantysave.lua", new SyncState(Path.Combine(work, "missing.state")).Known) && !BlockSync.IsLocalOnly("x.lua", null));
+
         // settings keep unknown keys
         string ini = Path.Combine(work, "settings.ini");
         File.WriteAllText(ini, "[MissionScriptingManager]\r\nMissionScriptingPath=C:\\x\\MissionScripting.lua\r\nFoo=bar\r\n");
@@ -218,6 +229,28 @@ static class CoreTest
         Check("broken pairs: nested, stray end, wrong end, unfinished = 4 warnings", warn.Count == 4);
         foreach (string w in warn) Console.WriteLine("      warning: " + w);
         Check("broken pairs: raw text keeps CRLF", fb.Count == 1 && fb[0].Raw == "--Ok begin (fine)\r\nprint(4)\r\n--OK END");
+
+        // 7. delete: block leaves MissionScripting.lua, other text stays, the block file is moved to the backup folder
+        string delDir = Path.Combine(work, "blocks_delete"), delBackup = Path.Combine(work, "backup", "blocks");
+        Directory.CreateDirectory(delDir);
+        foreach (string p in Directory.GetFiles(blocksDir, "*.lua")) File.Copy(p, Path.Combine(delDir, Path.GetFileName(p)));
+        string gone = "--Gone begin (removed on GitHub)\r\nlocal a = 1\r\n--Gone end\r\n";
+        File.WriteAllText(Path.Combine(delDir, "gone.lua"), gone);
+        List<Block> all = Core.LoadBlocks(delDir, err);
+        int gi = all.FindIndex(b => b.FileName == "gone.lua");
+        File.Copy(withBlock, target, true);
+        Core.Apply(target, new List<Block> { all[gi] }, on, backups);
+        bool wasIn = Core.StateOf(ScriptFile.Read(target).Text, all[gi]) == BlockState.Installed;
+        Core.Apply(target, new List<Block> { all[gi] }, off, backups);
+        Check("delete: only this block leaves MissionScripting.lua, HawgSave stays byte-exact", wasIn && Same(target, withBlock));
+        string moved = Core.DeleteBlockFile(delDir, "gone.lua", delBackup);
+        Check("delete: file gone from blocks, exact copy in the backup folder", !File.Exists(Path.Combine(delDir, "gone.lua")) && File.ReadAllText(moved) == gone);
+        Check("delete: the other block files stay", Directory.GetFiles(delDir).Length == all.Count - 1);
+        Check("delete: file already gone = no error", Core.DeleteBlockFile(delDir, "gone.lua", delBackup) == null);
+        File.WriteAllText(Path.Combine(delDir, "gone.lua"), gone);
+        Check("delete: same name again keeps both copies", Core.DeleteBlockFile(delDir, "gone.lua", delBackup) != moved && File.Exists(moved));
+        Check("delete: two files with the same markers are recognised",
+              Core.SharesMarkers(new List<Block> { hs, all[gi], Block.Parse(gone, "copy.lua") }, 1) && !Core.SharesMarkers(all, gi));
 
         UpdaterTests(work);
 

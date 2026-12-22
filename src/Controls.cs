@@ -135,6 +135,8 @@ namespace MissionScriptingManager
     class MissionCard : Control
     {
         public string Title = "", Desc = "", Note = "";
+        string badge = "";
+        public string Badge { get { return badge; } set { badge = value; Invalidate(); } }   // small label behind the title, e.g. LOCAL FILE
         public Color NoteColor = Theme.Dim;
         bool on, selected, hover, hoverSwitch, locked;
         public bool Locked { get { return locked; } set { locked = value; Invalidate(); } }   // shown dimmed, switch cannot be changed
@@ -206,7 +208,19 @@ namespace MissionScriptingManager
             g.SmoothingMode = SmoothingMode.None;
 
             int tx = 16, tw = s.X - tx - 10;
-            TextRenderer.DrawText(g, Title, Font, new Rectangle(tx, 9, tw, 22), Enabled && !locked ? Theme.Text : Theme.Dim,
+            int titleW = tw;
+            if (badge.Length > 0)
+                using (Font tiny = new Font("Segoe UI Semibold", 7f))
+                {
+                    int bw = TextRenderer.MeasureText(badge, tiny).Width + 8;
+                    titleW = Math.Min(TextRenderer.MeasureText(Title, Font).Width, tw - bw - 4);
+                    Rectangle br = new Rectangle(tx + titleW + 4, 12, bw, 16);
+                    g.SmoothingMode = SmoothingMode.AntiAlias;
+                    using (GraphicsPath p = Theme.Round(br, 8)) using (Pen pen = new Pen(Theme.Orange)) g.DrawPath(pen, p);
+                    g.SmoothingMode = SmoothingMode.None;
+                    TextRenderer.DrawText(g, badge, tiny, br, Theme.Orange, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+                }
+            TextRenderer.DrawText(g, Title, Font, new Rectangle(tx, 9, titleW, 22), Enabled && !locked ? Theme.Text : Theme.Dim,
                 TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
             using (Font small = new Font("Segoe UI", 8.5f))
             {

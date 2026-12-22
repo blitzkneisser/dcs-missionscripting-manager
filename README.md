@@ -68,7 +68,21 @@ After a DCS update or repair (which restores the original file) just start the t
 - Without write access (for example when DCS is installed under "Program Files") it shows a clear message
   ("Run as administrator").
 
-`MissionScripting.lua` is only ever written when you click **Apply**, never by an update.
+`MissionScripting.lua` is only ever written when you click **Apply** or confirm deleting a block that is still in it
+(see below), never by an update.
+
+## Local files and deleting blocks
+
+- A card with the label **LOCAL FILE** is a block file that this repository does not have: it was removed or renamed
+  here, or it is your own or an imported block. The line above the preview says which ("no longer on GitHub" or
+  "not on GitHub"). The label needs at least one successful check (at start or with **Get latest blocks**); after
+  that the last known list is used, also offline.
+- **Delete file** (above the preview) deletes the selected local file after a confirmation. If its block is still in
+  `MissionScripting.lua`, it is removed there too (with a backup, and only while DCS is closed). Other switch changes
+  are not applied by this.
+- The deleted file is moved to `backup\blocks\`; **Import blocks...** brings it back.
+- Blocks that are still on GitHub cannot be deleted, because the next check would download them again. Turn their
+  switch off instead.
 
 ## Updates
 
@@ -103,6 +117,7 @@ After a DCS update or repair (which restores the original file) just start the t
   - `CheckForUpdates=true|false` the switch in the title bar
   - `UpdateManifestUrl=...`, `BlocksApiUrl=...` other update sources (for testing or a fork)
 - `blocks.state` (written by the tool): which block files came from GitHub and in which version.
+  `remote.state` (written by the tool): the block files on GitHub at the last check.
   `shipped.state` (comes with the installer and the ZIP): the block versions shipped with a release.
 
 ## Import blocks from an existing Lua file
@@ -122,6 +137,8 @@ DCS installation) and finds all marked blocks: a line `--<Name> begin ...` up to
 
 ## Build
 
+How the code is organised and how to change it: [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
+
 - `build.cmd` builds `MissionScriptingManager.exe` with the C# compiler of .NET Framework 4.x that ships with
   Windows, so nothing has to be installed.
 - `build.cmd setup` also packages a release into `dist\` with `tools\package.ps1`: standalone exe, portable ZIP,
@@ -137,16 +154,18 @@ DCS installation) and finds all marked blocks: a line `--<Name> begin ...` up to
 
 ## Tests
 
+`tests\ui.cmd` checks the main window (labels, deleting) on a synthetic installation in `tests\work_ui`.
 `tests\test.cmd` works on copies in `tests\work` only, never on the real DCS file:
 
 - Core: on/off/on with byte comparison, update of an older block version, LF + BOM file, missing anchor line,
-  read-only file, import (detection, already present, differs, broken marker pairs, round trip).
+  read-only file, import (detection, already present, differs, broken marker pairs, round trip),
+  deleting a block file.
   It uses a synthetic MissionScripting.lua, so it runs anywhere (also in GitHub Actions). If `tests\fixtures`
   holds local copies of real files (`with_block.lua`, `original.lua`, `older_block.lua`, not in the repository),
   the same checks run on them too.
 - Updates: version compare, manifest parsing, SHA256 / git blob SHA, self-update rejects a wrong SHA and swaps the
   exe on a correct one, block update rules (new, update, unchanged, own block, locally changed, shipped blocks),
-  block download checks, settings and state files.
+  local file detection, block download checks, settings and state files.
 
 ## License
 
